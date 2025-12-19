@@ -1,66 +1,29 @@
-# GDCF-Net: Discrete Codebook-Enhanced Multi-modal Fusion Network
+# GDCF-Net: Codebook-Enhanced Multi-modal Fusion Network
 
 ## Overview
 
-**GDCF-Net** is an advanced deep learning framework for multi-modal ocular feature fusion and thickness prediction. The project introduces **discrete codebook training** integrated into mainstream task processing, enabling efficient and interpretable feature representation for medical image analysis.
+GDCF-Net is a deep learning framework for multi-modal ocular feature fusion and thickness prediction, integrating discrete codebook learning with Siamese network architecture.
 
-### Key Innovation
+**Key Features**:
+- **Hierarchical Residual VQ-VAE**: Learns discrete codebooks from CF and FAF images
+- **Codebook Integration**: Single-modality branch Cross Attention using codebook indices
+- **Clinical Feature Modulation**: FiLM-based feature modulation
 
-- **Discrete Codebook Training**: Hierarchical Residual VQ-VAE learns a shared discrete codebook from CF (Color Fundus) and FAF (Fundus Autofluorescence) images simultaneously
-- **Codebook Integration**: Cross-attention mechanism seamlessly embeds discrete tokens into the Siamese feature extraction pipeline
-- **Multi-modal Learning**: Contrastive learning and token distribution alignment ensure coherent feature representation across modalities
+## Architecture
 
----
+### Two-Stage Training Pipeline
 
-## Architecture Design
+**Stage 1: Codebook Training**
+- Train `HierarchicalResidualVQVAE` to learn discrete codebooks
+- Extract codebook index matrices for CF and FAF images
+- Save matrices to `datasets/codebook_matrices/`
 
-### System Overview
+**Stage 2: Main Task Training**
+- Train `CodebookEnhancedSiameseNet` with codebook-enhanced features
+- Integrate codebook indices via Cross Attention
+- Optional clinical feature modulation (FiLM)
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                  GDCF-Net System Architecture                │
-└─────────────────────────────────────────────────────────────┘
-
-                    Two-Stage Pipeline
-                    
-    ┌─────────────────────────┬──────────────────────────┐
-    │                         │                          │
-    ▼                         ▼                          ▼
-[Stage 1]              [Stage 2: Pre-training]    [Stage 3: Fine-tuning]
-Codebook               Codebook Training          Main Task Training
-Training               (Standalone VQ-VAE)        (Codebook + Siamese)
-```
-
-### Stage 1: Discrete Codebook Training (VQ-VAE)
-
-**Model**: `HierarchicalResidualVQVAE` (3-stage hierarchical decomposition)
-
-```
-Input CF/FAF Images [B, C, H, W]
-         │
-         ├─► Stage 0: Encoder ──► Quantize (VQ) ──► Decoder ──► Recon₀
-         │        ↓ Residual Error
-         │
-         ├─► Stage 1: Encode Error ──► Quantize ──► Decode ──► Recon₁
-         │        ↓ Residual Error  
-         │
-         └─► Stage 2: Encode Error ──► Quantize ──► Decode ──► Recon₂
-         
-         Output: Shared Discrete Codebook (1024 embeddings × 4 quantizers)
-```
-
-**Key Components**:
-- **ResidualVQ**: Multi-quantizer structure (num_quantizers=4)
-- **Hierarchical Decomposition**: Error-residual encoding across 3 stages
-- **Loss Function**:
-  - Reconstruction: MSE + SSIM
-  - Quantization: Commitment loss
-  - Multi-modal Alignment: Contrastive learning + Token distribution alignment
-  - Modality Balance: Weighted loss (faf_weight=3.0)
-
-### Stage 2 & 3: Main Task with Codebook Enhancement
-
-**Model**: `CodebookEnhancedSiameseNet` (Siamese + Codebook Cross-Attention)
+### Model Architecture
 
 ```
 CF Image [B,3,H,W]          FAF Image [B,1,H,W]
@@ -68,69 +31,32 @@ CF Image [B,3,H,W]          FAF Image [B,1,H,W]
          └──────────┬──────────────────┘
                     │
          ┌──────────▼──────────┐
-         │ FPN Backbone        │  ◄─ Pretrained EfficientNet-B0
-         │ (EfficientNet-B0)   │     with FPN (4 levels)
+         │ FPN Backbone       │  EfficientNet-B0 + FPN (4 levels)
          └─────┬──────┬───────┘
-               │      │ [CF: P3,P4,P5,P6]
-               │      │ [FAF: P3,P4,P5,P6]
                │      │
          ┌─────▼──────▼─────┐
-         │ Siamese Fusion   │  ◄─ Learned weighted combination
-         │ (Multi-level)    │     per pyramid level
-         └─────┬────────────┘
-               │
-         ┌─────▼───────────────┐
-         │ Codebook Cross-     │  ◄─ [NOTE] See Important Note Below
-         │ Attention (4×)      │
-         └─────┬───────────────┘
-               │
-         ┌─────▼────────────┐
-         │ Pyramid Fusion   │
-         │ Aggregation      │
-         └─────┬────────────┘
-               │
-         ┌─────▼────────────┐
-         │ Global Pool +    │
-         │ Feature Concat   │
+         │ Siamese Fusion   │  Multi-level weighted fusion
          └─────┬────────────┘
                │
          ┌─────▼───────────────────┐
-         │ Clinical Feature        │  ◄─ [Optional] FiLM modulation
-         │ Modulation (FiLM)       │     (gender, age, SE)
-         └─────┬───────────────────┘
+         │ Codebook Cross-Attn    │  CF/FAF各自分支增强
+         │ (Index-based)          │  CF feat ← CF codebook
+         └─────┬───────────────────┘  FAF feat ← FAF codebook
+               │
+         ┌─────▼────────────┐
+         │ Pyramid Fusion   │
+         └─────┬────────────┘
+               │
+         ┌─────▼────────────┐
+         │ Clinical FiLM    │  [Optional]
+         └─────┬────────────┘
                │
          ┌─────▼──────────┐
-         │ Regressor Head │  ◄─ 3-layer MLP
+         │ Regressor      │  3-layer MLP
          └─────┬──────────┘
                │
-            ▼
-      Thickness Prediction
+            [B,1]
 ```
-
-**Cross-Attention Module Implementation**:
-```
-CF Features [B,C,H,W]    FAF Features [B,C,H,W]
-         │                        │
-  GlobalAvgPool +            GlobalAvgPool +
-  Linear Projection          Linear Projection
-         │                        │
-    [B,1,D] ◄─── Multihead Cross-Attention ───► [B,1,D]
-                        │
-                  Residual + Norm
-                        │
-                   Project back [B,C]
-```
-
-### ⚠️ Important: Codebook Integration Status
-
-**Current Implementation Note**:
-- The `CodebookCrossAttention` module uses **multi-head attention** to fuse CF and FAF features
-- It does **NOT directly embed or quantize** using the VQ-VAE codebook tokens
-- The discrete codebook trained in Stage 1 (HierarchicalResidualVQVAE) is currently **not used** in the main task pipeline
-- The module achieves cross-modal feature fusion through learned attention weights, not through codebook token integration
-
-
----
 
 ## File Structure
 
@@ -138,140 +64,162 @@ CF Features [B,C,H,W]    FAF Features [B,C,H,W]
 GDCF_net/
 ├── models/
 │   ├── codebook/
-│   │   └── hier_res_vqvae.py          # Hierarchical ResidualVQ-VAE
+│   │   └── hier_res_vqvae.py              # Hierarchical Residual VQ-VAE
 │   │
 │   └── maintask/
-│       ├── cf_faf_siamese_efficientnet_fpn.py   # Backbone + Siamese fusion
-│       └── codebook_enhanced_siamese.py         # Codebook-enhanced architecture
+│       ├── cf_faf_siamese_efficientnet_fpn.py   # FPN backbone + Siamese fusion
+│       ├── codebook_enhanced_siamese.py         # Main model with codebook integration
+│       └── codebook_cross_attn_embed.py         # CodebookIndexCrossAttention module
 │
 ├── training/
 │   ├── CodebookTraining/
-│   │   └── train_hierarchical_residual.py       # Stage 1: Codebook pretraining
+│   │   └── train_hierarchical_residual.py       # Stage 1: Codebook training
 │   │
 │   └── Main Task Training/
-│       └── train_codebook_enhanced_siamese.py   # Stage 2-3: Main task training
+│       └── train_codebook_enhanced_siamese.py   # Stage 2: Main task training
 │
 ├── datasets/
-│   ├── dataset_master.py              # CF-FAF dataset loader
-│   └── mixed_dataset.py               # Mixed dataset for multi-modal training
+│   ├── dataset_master.py                        # CF-FAF dataset loader
+│   ├── mixed_dataset.py                        # Mixed dataset for codebook training
+│   └── codebook_matrices/                      # Saved codebook index matrices
+│       ├── CF/                                  # CF codebook indices
+│       └── FAF/                                 # FAF codebook indices
 │
-├── utils/                             # Utility functions
-├── configs/                           # Configuration files
-├── requirements.txt                   # Dependencies
-└── README.md                          # This file
+└── utils/
+    └── save_codebook_matrices.py                # Extract codebook matrices from trained VQ-VAE
 ```
-
----
 
 ## Key Components
 
-### 1. **Hierarchical Residual VQ-VAE** (`hier_res_vqvae.py`)
+### 1. Hierarchical Residual VQ-VAE
 
 ```python
+from models.codebook.hier_res_vqvae import HierarchicalResidualVQVAE
+
 model = HierarchicalResidualVQVAE(
-    in_ch=3,                    # Input channels (CF: RGB, FAF: L→RGB)
-    latent_dim=256,             # Latent dimension
-    num_embeddings=1024,        # Codebook size
-    num_quantizers=4            # Multi-quantizer levels
+    in_ch=3,
+    latent_dim=256,
+    num_embeddings=1024,
+    num_quantizers=4
+)
+```
+
+**Output**: Codebook indices for 3 stages (stage_0, stage_1, stage_2), each with 4 quantizers
+
+### 2. CodebookIndexCrossAttention
+
+Single-modality branch: Feature enhanced by its own codebook indices
+
+```python
+from models.maintask.codebook_cross_attn_embed import CodebookIndexCrossAttention
+
+attn = CodebookIndexCrossAttention(
+    feat_channels=128,
+    num_embeddings=1024,
+    code_dim=128,
+    num_heads=4
 )
 
-output = model(x)  # Returns: recons, z_qs, indices, commit_losses
+# CF branch: CF features enhanced by CF codebook
+cf_enhanced = attn(cf_feat, codebook_cf[stage_key])  # [B, C]
+
+# FAF branch: FAF features enhanced by FAF codebook  
+faf_enhanced = attn(faf_feat, codebook_faf[stage_key])  # [B, C]
 ```
 
-**Loss Components**:
-- MSE Reconstruction Loss
-- SSIM Loss (perceptual quality)
-- Contrastive Loss (multi-modal alignment)
-- Token Distribution Alignment (KL divergence)
-- Commitment Loss (codebook learning)
+### 3. CodebookEnhancedSiameseNet
 
-### 2. **Codebook Cross-Attention** (`codebook_enhanced_siamese.py`)
+Main model integrating codebook indices and clinical features
 
 ```python
-attn = CodebookCrossAttention(fpn_channels=128, embed_dim=128, num_heads=4)
-cf_feat = [B, 128, H, W]   # CF pyramid feature
-faf_feat = [B, 128, H, W]  # FAF pyramid feature
-attn_output = attn(cf_feat, faf_feat)  # [B, 128]
-```
+from models.maintask.codebook_enhanced_siamese import CodebookEnhancedSiameseNet
 
-### 3. **FPN Backbone** (`cf_faf_siamese_efficientnet_fpn.py`)
-
-```python
-backbone = FPNEfficientNetB0MultiLevel(
-    eff_name="efficientnet_b0",
+model = CodebookEnhancedSiameseNet(
+    fpn_backbone=fpn_backbone,
+    num_levels=4,
     fpn_channels=128,
-    num_levels=4
+    agg_channels=256,
+    reg_hidden_dim=256,
+    use_codebook_attn=True,
+    use_clinical=True,
+    clinical_dim=3
 )
-feats = backbone(x)  # Returns: [P3, P4, P5, P6] features
+
+# Forward pass
+pred = model(
+    x_cf,                    # [B, 3, H, W]
+    x_faf,                   # [B, 1, H, W]
+    clinical,                # [B, 3] (gender, age, SE)
+    codebook_cf,             # {'stage_0': [B,4,H,W], ...}
+    codebook_faf             # {'stage_0': [B,4,H,W], ...}
+)
 ```
 
-### 4. **Multi-Level Siamese Fusion**
+## Training
 
-```python
-fusion = MultiLevelSiameseFusion(channels=128, num_levels=4)
-fused = fusion(cf_feats, faf_feats)  # Learned weighted combination
-```
+### Stage 1: Codebook Training
 
----
-
-## Loss Functions
-
-### Codebook Training Loss
-
-```
-L_total = α₁·L₁^stage0 + α₂·L₂^stage1 + α₃·L₃^stage2 + β·L_final
-        + λ_ssim · L_ssim + λ_contrast · L_contrast 
-        + λ_token · L_token + L_commit
-
-where:
-  L_reconstruction = MSE(recon, target)
-  L_ssim = 1 - SSIM(recon, target)
-  L_contrast = NT-Xent(z_cf, z_faf, τ=0.07)
-  L_token = KL_div(P_cf_tokens, P_faf_tokens)
-  L_commit = β · ||z - sg[z_q]||²
-```
-
-### Main Task Training Loss
-
-```
-L_main = MSE(ŷ, y) + Clinical Modulation Loss
-```
-
----
-
-## Training Pipeline
-
-### Stage 1: Codebook Pretraining
-```
+```bash
 python training/CodebookTraining/train_hierarchical_residual.py \
     --epochs 50 \
     --batch_size 16 \
-    --lr 1e-4 \
-    --alpha1 1.0 --alpha2 1.0 --alpha3 1.0 --beta 2.0 \
-    --lambda_ssim 0.2 --lambda_contrast 0.1 --lambda_token 0.05
+    --lr 1e-4
 ```
+
+**Output**: Trained VQ-VAE model checkpoint
+
+### Extract Codebook Matrices
+
+```bash
+python utils/save_codebook_matrices.py \
+    --model_path <path_to_trained_vqvae> \
+    --save_dir datasets/codebook_matrices
+```
+
+**Output**: Codebook index matrices saved as `.npz` files in `datasets/codebook_matrices/CF/` and `FAF/`
 
 ### Stage 2: Main Task Training
-```
-python training/Main\ Task\ Training/train_codebook_enhanced_siamese.py \
-    --use_codebook_attn True \
-    --use_clinical True \
-    --epochs 100 \
-    --batch_size 16 \
-    --lr 5e-4
+
+```bash
+python training/Main\ Task\ Training/train_codebook_enhanced_siamese.py
 ```
 
----
+**Configuration** (in `train_codebook_enhanced_siamese.py`):
+- `USE_CODEBOOK_ATTN = True`: Enable codebook integration
+- `USE_CLINICAL = True`: Enable clinical feature modulation
+- `BATCH_SIZE = 16`
+- `NUM_EPOCHS = 100`
+- `BASE_LR = 1e-3`
 
 ## Dataset Format
 
-The framework expects:
-- **Image Root**: Patient folders with CF and FAF images
-- **CSV Metadata**: Patient info with:
-  - `name`: Patient identifier
-  - `laterality`: "OD" or "OS"
-  - `subfoveal_thickness`: Target regression value
-  - `gender`, `age`, `spherical_equivalent`: Clinical features
+**Image Structure**:
+```
+image_root/
+├── Patient Name OD/
+│   ├── CF.jpg
+│   └── FAF.jpg
+└── Patient Name OS/
+    ├── CF.jpg
+    └── FAF.jpg
+```
 
----
+**CSV Format** (`PatientInfo.csv`):
+- `name`: Patient identifier
+- `laterality`: "OD" or "OS"
+- `subfoveal thickness`: Target regression value
+- `gender`: "k" or "e"
+- `sex`: Age
+- `spherical equivalent`: Spherical equivalent value
 
+## Loss Functions
+
+**Codebook Training**:
+- Reconstruction: MSE + SSIM
+- Contrastive: Multi-modal alignment
+- Token Distribution: KL divergence alignment
+- Commitment: Codebook learning
+
+**Main Task Training**:
+- Regression: MSE loss
+- Clinical Modulation: FiLM-based feature modulation

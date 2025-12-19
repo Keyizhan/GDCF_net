@@ -28,6 +28,7 @@ venv/
 ENV/
 env/
 .venv
+vqvae_env/
 
 # IDE
 .vscode/
@@ -48,10 +49,12 @@ env/
 data/
 datasets/*/images/
 datasets/*/processed/
+datasets/codebook_matrices/
 checkpoints/
 logs/
 *.csv
 *.xlsx
+*.npz
 
 # Large files
 *.zip
